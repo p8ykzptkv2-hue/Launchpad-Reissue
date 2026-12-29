@@ -1,18 +1,18 @@
 name: Build Launchpad Revived
 
 on:
-  push:
-    branches: ["**"]
-    tags: ["[0-9]*", "v*"]
   pull_request:
+  push:
+    branches-ignore: ["main"]
+    tags-ignore: ["**"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: build-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -20,84 +20,6 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Determine release version
-        id: version
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 - <<'PY'
-          import json, os, re, subprocess
-
-          repo = os.environ["GITHUB_REPOSITORY"]
-          ref = os.environ.get("GITHUB_REF", "")
-          out_path = os.environ["GITHUB_OUTPUT"]
-
-          proc = subprocess.run(
-              ["gh", "api", "--paginate", f"repos/{repo}/releases"],
-              capture_output=True,
-              text=True,
-          )
-          releases = []
-          if proc.returncode == 0 and proc.stdout.strip():
-              # --paginate may emit concatenated JSON arrays across pages
-              dec = json.JSONDecoder()
-              buf = proc.stdout.strip()
-              idx = 0
-              while idx < len(buf):
-                  while idx < len(buf) and buf[idx].isspace():
-                      idx += 1
-                  if idx >= len(buf):
-                      break
-                  chunk, idx = dec.raw_decode(buf, idx)
-                  if isinstance(chunk, list):
-                      releases.extend(chunk)
-
-          ver_re = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
-          existing = []
-          for rel in releases:
-              if rel.get("draft"):
-                  continue
-              tag_name = rel.get("tag_name") or ""
-              m = ver_re.match(tag_name)
-              if m:
-                  major, minor = int(m.group(1)), int(m.group(2))
-                  patch = int(m.group(3)) if m.group(3) is not None else 0
-                  existing.append(((major, minor, patch), tag_name))
-
-          if ref.startswith("refs/tags/") and ver_re.match(ref[len("refs/tags/"):]):
-              tag = ref[len("refs/tags/"):]
-              version = tag[1:] if tag.startswith("v") else tag
-              other_releases = [t for _, t in existing if t != tag]
-              is_initial = len(other_releases) == 0
-              build_number = len(other_releases) + 1
-          elif not existing:
-              version = "1.0"
-              tag = "1.0"
-              is_initial = True
-              build_number = 1
-          else:
-              existing.sort(key=lambda item: item[0])
-              major, minor, patch = existing[-1][0]
-              version = f"{major}.{minor}.{patch + 1}"
-              tag = version
-              is_initial = False
-              build_number = len(existing) + 1
-
-          notes = (
-              "This is the initial release of Launchpad Revived."
-              if is_initial
-              else "This update of Launchpad Revived contains bug fixes and improvements."
-          )
-
-          print(f"Resolved version={version} build={build_number} tag={tag} initial={is_initial}")
-          with open(out_path, "a", encoding="utf-8") as f:
-              f.write(f"version={version}\n")
-              f.write(f"build_number={build_number}\n")
-              f.write(f"tag={tag}\n")
-              f.write(f"title=Launchpad Revived {version}\n")
-              f.write(f"notes={notes}\n")
-          PY
 
       - name: Select newest installed Xcode
         run: |
@@ -131,34 +53,11 @@ jobs:
           fi
           xcodebuild -version
 
-      - name: Import signing certificate (optional)
-        id: signing
-        env:
-          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
-          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
-          SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
-        run: |
-          if [ -n "$SIGNING_CERT_P12" ] && [ -n "$SIGNING_IDENTITY" ]; then
-            KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
-            KEYCHAIN_PASS="$(openssl rand -hex 24)"
-            security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-            security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
-            echo "$SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
-            security import "$RUNNER_TEMP/cert.p12" -P "$SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
-            security list-keychain -d user -s "$KEYCHAIN_PATH"
-            echo "identity=$SIGNING_IDENTITY" >> "$GITHUB_OUTPUT"
-          else
-            echo "identity=auto" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Build and package Launchpad.zip
+      - name: Build and package ad-hoc Launchpad.zip
         run: |
           python3 Launchpad/Bringup/scripts/package-release.py \
             --universal \
-            --version "${{ steps.version.outputs.version }}" \
-            --build-number "${{ steps.version.outputs.build_number }}" \
-            --signing-identity "${{ steps.signing.outputs.identity }}" \
+            --signing-identity - \
             --output "$RUNNER_TEMP/Launchpad.zip"
 
       - name: Verify signature and archive
@@ -173,19 +72,3 @@ jobs:
         with:
           name: Launchpad
           path: ${{ runner.temp }}/Launchpad.zip
-
-      - name: Publish GitHub Release
-        if: github.event_name == 'push' && (startsWith(github.ref, 'refs/tags/') || github.ref == 'refs/heads/main')
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          RELEASE_TAG: ${{ steps.version.outputs.tag }}
-          RELEASE_TITLE: ${{ steps.version.outputs.title }}
-          RELEASE_NOTES: ${{ steps.version.outputs.notes }}
-        run: |
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/Launchpad.zip" --clobber
-          else
-            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/Launchpad.zip" \
-              --title "$RELEASE_TITLE" \
-              --notes "$RELEASE_NOTES"
-          fi

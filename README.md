@@ -56,3 +56,25 @@ To reset, open Terminal and run the following command.
 ```
 defaults delete -g NSSplitViewItemSidebarDefaultsToFloatingAppearance
 ```
+
+## Building and signing from source
+
+You can build with full Xcode or with only the Xcode Command Line Tools. Signing keys are never stored in this repository.
+
+### Building without Xcode
+
+If you only want a local copy for yourself, the Command Line Tools are enough:
+
+1. Install the Command Line Tools once: `xcode-select --install`. You do **not** need to install the full Xcode app.
+2. Create a local signing identity: `python3 Launchpad/Bringup/scripts/setup-signing.py`.
+3. Build the app: `python3 Launchpad/Bringup/scripts/build-without-xcode.py`.
+4. The signed app is written to `~/Applications/Launchpad.app`. Remove any older copy from `/Applications`, then open the new copy once.
+
+The no-Xcode builder compiles all Objective-C sources with the system `clang`, assembles the app bundle, embeds the uninstall helper, and signs with the local keychain identity. Pass `--output /path/to/Launchpad.app` to build somewhere else. Because compiling `AppIcon.icon` requires `actool` from full Xcode, the no-Xcode builder copies the precompiled Liquid Glass icon from `Launchpad/Bringup/prebuilt/AppIcon` instead of using the legacy icon. This prevents macOS 26/27 from placing the icon on a gray compatibility plate.
+
+### Building with Xcode
+
+- Local builds default to ad-hoc signing. To keep Accessibility permissions and uninstall-helper trust stable across rebuilds, run `python3 Launchpad/Bringup/scripts/setup-signing.py` once. It creates a development certificate in your login keychain and an ignored receipt under `Launchpad/Bringup/signing`; later builds use that local identity automatically.
+- To use another identity, set `LP_CODESIGN_IDENTITY` to its certificate SHA-1 or keychain common name, or pass `--signing-identity` to `package-release.py` / `sign-app.py`.
+- Official releases are built by `.github/workflows/release.yml` only from `main` or a version tag. The workflow requires the secrets `SIGNING_CERT_P12`, `SIGNING_CERT_PASSWORD`, and `SIGNING_IDENTITY`, and refuses to publish an ad-hoc build. Configure the `release` GitHub environment with required reviewers and protect `main` with branch protection before enabling releases.
+- Branch and pull-request builds use `.github/workflows/build.yml`. They are ad-hoc signed, have read-only repository permissions, and never receive signing secrets.

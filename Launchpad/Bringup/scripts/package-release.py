@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Build, sign with the repository's stable 'Launchpad Revived' signing identity,
-and package Launchpad.zip with Launchpad.app and 'How to Open Launchpad.webloc' side-by-side."""
+"""Build, sign with a locally configured code-signing identity, and package
+Launchpad.zip with Launchpad.app and 'How to Open Launchpad.webloc' side-by-side."""
 import argparse
 import os
 from pathlib import Path
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
@@ -14,10 +16,41 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 PROJECT = REPO_ROOT / "Launchpad" / "Launchpad.xcodeproj"
 WEBLOC = REPO_ROOT / "Launchpad" / "Bringup" / "support" / "How to Open Launchpad.webloc"
 SIGN_SCRIPT = REPO_ROOT / "Launchpad" / "Bringup" / "scripts" / "sign-app.py"
+HELPER_LABEL = "com.mac.launchpad.uninstall-helper"
 
 
 def run(*cmd: str) -> None:
     subprocess.run(cmd, check=True)
+
+
+def verify_signed_app(app: Path) -> None:
+    run("codesign", "--verify", "--deep", "--strict", str(app))
+
+    proc = subprocess.run(
+        ["codesign", "-dv", "--verbose=2", str(app)],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"Unable to inspect app signature: {proc.stderr.strip()}")
+    ad_hoc = re.search(r"^Signature=adhoc$", proc.stderr, re.MULTILINE) is not None
+
+    info = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())
+    helper_req = (info.get("SMPrivilegedExecutables") or {}).get(HELPER_LABEL)
+    source_hash = info.get("LPUninstallHelperSourceHash")
+    helper = app / "Contents" / "Library" / "LaunchServices" / HELPER_LABEL
+
+    if ad_hoc:
+        if helper_req or source_hash or helper.exists():
+            raise SystemExit("Ad-hoc signed app unexpectedly contains embedded helper metadata")
+        return
+
+    if not helper_req or not source_hash or not helper.is_file():
+        raise SystemExit(
+            "Identity-signed app is missing the embedded uninstall helper. "
+            "Build with a usable code-signing identity and check sign-app.py output."
+        )
+    run("codesign", "--verify", "--strict", "-R", f"={helper_req}", str(helper))
 
 
 def main() -> None:
@@ -31,7 +64,7 @@ def main() -> None:
     parser.add_argument(
         "--signing-identity",
         default=os.environ.get("LP_CODESIGN_IDENTITY", "auto"),
-        help="Signing identity ('auto' uses the checked-in stable identity, '-' uses ad-hoc)",
+        help="Signing identity SHA-1/common name ('auto' uses the local setup-signing receipt, else ad-hoc; '-' is ad-hoc)",
     )
     parser.add_argument(
         "--universal",
@@ -87,7 +120,7 @@ def main() -> None:
 
         staged_app = folder / "Launchpad.app"
         run("/usr/bin/ditto", "--noextattr", "--noacl", str(app), str(staged_app))
-        run("codesign", "--verify", "--deep", "--strict", str(staged_app))
+        verify_signed_app(staged_app)
 
         if not WEBLOC.is_file():
             raise SystemExit(f"Missing webloc at {WEBLOC}")

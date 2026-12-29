@@ -565,19 +565,21 @@
                 [self scrollToPageIndex:[self currentPageIndex]];
             } else {
                 NSUInteger pageCount = [[pager pages] count];
-                if (curScroll < 0.0) {
-                    [self setCurrentPageIndex:rtl ? (pageCount - 1) : 0];
-                } else if (pageCount != 0) {
-                    NSUInteger curIdx = [self currentPageIndex];
-                    NSUInteger targetIdx;
-                    if (!rtl) {
-                        NSUInteger nextIdx = (curIdx + ((_startScrollValue < curScroll) ? 2 : 0)) - 1;
-                        targetIdx = (nextIdx < pageCount) ? nextIdx : (pageCount - 1);
+                if (pageCount != 0) {
+                    if (curScroll < 0.0) {
+                        [self setCurrentPageIndex:rtl ? (pageCount - 1) : 0];
                     } else {
-                        NSInteger nextIdx = (NSInteger)(curIdx + ((curScroll <= _startScrollValue) ? 2 : 0)) - 1;
-                        targetIdx = (nextIdx > 0) ? (NSUInteger)nextIdx : 0;
+                        NSUInteger curIdx = [self currentPageIndex];
+                        NSUInteger targetIdx;
+                        if (!rtl) {
+                            NSUInteger nextIdx = (curIdx + ((_startScrollValue < curScroll) ? 2 : 0)) - 1;
+                            targetIdx = (nextIdx < pageCount) ? nextIdx : (pageCount - 1);
+                        } else {
+                            NSInteger nextIdx = (NSInteger)(curIdx + ((curScroll <= _startScrollValue) ? 2 : 0)) - 1;
+                            targetIdx = (nextIdx > 0) ? (NSUInteger)nextIdx : 0;
+                        }
+                        [self setCurrentPageIndex:targetIdx];
                     }
-                    [self setCurrentPageIndex:targetIdx];
                 }
             }
         }
@@ -635,21 +637,23 @@
                 [self scrollToPageIndex:[self currentPageIndex]];
             } else {
                 NSUInteger pageCount = [[pager pages] count];
-                if (curScroll < 0.0) {
-                    [self setCurrentPageIndex:rtl ? (pageCount - 1) : 0];
-                } else if (pageCount != 0) {
-                    NSUInteger curIdx = [self currentPageIndex];
-                    NSUInteger targetIdx;
-                    if (!rtl) {
-                        NSInteger nextIdx = (NSInteger)curIdx + ((_startScrollValue < curScroll) ? 1 : -1);
-                        if (nextIdx < 0) nextIdx = 0;
-                        targetIdx = ((NSUInteger)nextIdx < pageCount) ? (NSUInteger)nextIdx : (pageCount - 1);
+                if (pageCount != 0) {
+                    if (curScroll < 0.0) {
+                        [self setCurrentPageIndex:rtl ? (pageCount - 1) : 0];
                     } else {
-                        NSInteger nextIdx = (NSInteger)curIdx + ((curScroll <= _startScrollValue) ? 1 : -1);
-                        if (nextIdx < 0) nextIdx = 0;
-                        targetIdx = ((NSUInteger)nextIdx < pageCount) ? (NSUInteger)nextIdx : (pageCount - 1);
+                        NSUInteger curIdx = [self currentPageIndex];
+                        NSUInteger targetIdx;
+                        if (!rtl) {
+                            NSInteger nextIdx = (NSInteger)curIdx + ((_startScrollValue < curScroll) ? 1 : -1);
+                            if (nextIdx < 0) nextIdx = 0;
+                            targetIdx = ((NSUInteger)nextIdx < pageCount) ? (NSUInteger)nextIdx : (pageCount - 1);
+                        } else {
+                            NSInteger nextIdx = (NSInteger)curIdx + ((curScroll <= _startScrollValue) ? 1 : -1);
+                            if (nextIdx < 0) nextIdx = 0;
+                            targetIdx = ((NSUInteger)nextIdx < pageCount) ? (NSUInteger)nextIdx : (pageCount - 1);
+                        }
+                        [self setCurrentPageIndex:targetIdx];
                     }
-                    [self setCurrentPageIndex:targetIdx];
                 }
             }
         }
@@ -717,19 +721,21 @@
                 double curScroll = [self scrollValue];
                 ECPager *p = _pager;
                 NSUInteger pageCount = [[p pages] count];
-                if (curScroll < 0.0) {
-                    [self setCurrentPageIndex:rtl ? (pageCount - 1) : 0];
-                } else if (curScroll > 0.0 && pageCount != 0) {
-                    NSUInteger curIdx = [self currentPageIndex];
-                    NSUInteger targetIdx;
-                    if (rtl) {
-                        NSInteger nextIdx = (NSInteger)(curIdx + ((curScroll <= _startScrollValue) ? 2 : 0)) - 1;
-                        targetIdx = (nextIdx > 0) ? (NSUInteger)nextIdx : 0;
-                    } else {
-                        NSUInteger nextIdx = (curIdx + ((_startScrollValue < curScroll) ? 2 : 0)) - 1;
-                        targetIdx = (nextIdx < pageCount) ? nextIdx : (pageCount - 1);
+                if (pageCount != 0) {
+                    if (curScroll < 0.0) {
+                        [self setCurrentPageIndex:rtl ? (pageCount - 1) : 0];
+                    } else if (curScroll > 0.0) {
+                        NSUInteger curIdx = [self currentPageIndex];
+                        NSUInteger targetIdx;
+                        if (rtl) {
+                            NSInteger nextIdx = (NSInteger)(curIdx + ((curScroll <= _startScrollValue) ? 2 : 0)) - 1;
+                            targetIdx = (nextIdx > 0) ? (NSUInteger)nextIdx : 0;
+                        } else {
+                            NSUInteger nextIdx = (curIdx + ((_startScrollValue < curScroll) ? 2 : 0)) - 1;
+                            targetIdx = (nextIdx < pageCount) ? nextIdx : (pageCount - 1);
+                        }
+                        [self setCurrentPageIndex:targetIdx];
                     }
-                    [self setCurrentPageIndex:targetIdx];
                 }
             });
             int64_t delay = slow ? 375000000LL : 75000000LL;
@@ -791,7 +797,7 @@
     } else if (pt.x > maxX) {
         goRight = YES;
         NSUInteger pageCount = [[pager pages] count];
-        if (targetPage < pageCount - 1) {
+        if (pageCount > 0 && targetPage < pageCount - 1) {
             targetPage += 1;
         }
     } else {

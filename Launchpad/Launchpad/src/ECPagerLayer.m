@@ -245,20 +245,22 @@ static float sSpringboardPageDuration = -1.0f;
         } else {
             BOOL rtl = [self layoutRTL];
             unsigned long long pageCount = [[_pager pages] count];
-            if (curScroll < 0.0) {
-                unsigned long long target = rtl ? (pageCount - 1) : 0;
-                [self setCurrentPageIndex:target];
-            } else if (pageCount > 0) {
-                long long curIndex = (long long)[self currentPageIndex];
-                unsigned long long target;
-                if (!rtl) {
-                    unsigned long long next = (unsigned long long)(curIndex + ((_startScrollValue < curScroll) ? 1 : -1));
-                    target = (next < pageCount) ? next : (pageCount - 1);
+            if (pageCount > 0) {
+                if (curScroll < 0.0) {
+                    unsigned long long target = rtl ? (pageCount - 1) : 0;
+                    [self setCurrentPageIndex:target];
                 } else {
-                    long long next = curIndex + ((curScroll <= _startScrollValue) ? 1 : -1);
-                    target = (next > 0) ? (unsigned long long)next : 0;
+                    long long curIndex = (long long)[self currentPageIndex];
+                    unsigned long long target;
+                    if (!rtl) {
+                        unsigned long long next = (unsigned long long)(curIndex + ((_startScrollValue < curScroll) ? 1 : -1));
+                        target = (next < pageCount) ? next : (pageCount - 1);
+                    } else {
+                        long long next = curIndex + ((curScroll <= _startScrollValue) ? 1 : -1);
+                        target = (next > 0) ? (unsigned long long)next : 0;
+                    }
+                    [self setCurrentPageIndex:target];
                 }
-                [self setCurrentPageIndex:target];
             }
         }
     }
@@ -289,20 +291,22 @@ static float sSpringboardPageDuration = -1.0f;
             } else {
                 BOOL rtl = [self layoutRTL];
                 unsigned long long pageCount = [[_pager pages] count];
-                if (curScroll < 0.0) {
-                    unsigned long long target = rtl ? (pageCount - 1) : 0;
-                    [self setCurrentPageIndex:target];
-                } else if (pageCount > 0) {
-                    long long curIndex = (long long)[self currentPageIndex];
-                    unsigned long long target;
-                    if (!rtl) {
-                        unsigned long long next = (unsigned long long)(curIndex + ((_startScrollValue < curScroll) ? 1 : -1));
-                        target = (next < pageCount) ? next : (pageCount - 1);
+                if (pageCount > 0) {
+                    if (curScroll < 0.0) {
+                        unsigned long long target = rtl ? (pageCount - 1) : 0;
+                        [self setCurrentPageIndex:target];
                     } else {
-                        long long next = curIndex + ((curScroll <= _startScrollValue) ? 1 : -1);
-                        target = (next > 0) ? (unsigned long long)next : 0;
+                        long long curIndex = (long long)[self currentPageIndex];
+                        unsigned long long target;
+                        if (!rtl) {
+                            unsigned long long next = (unsigned long long)(curIndex + ((_startScrollValue < curScroll) ? 1 : -1));
+                            target = (next < pageCount) ? next : (pageCount - 1);
+                        } else {
+                            long long next = curIndex + ((curScroll <= _startScrollValue) ? 1 : -1);
+                            target = (next > 0) ? (unsigned long long)next : 0;
+                        }
+                        [self setCurrentPageIndex:target];
                     }
-                    [self setCurrentPageIndex:target];
                 }
             }
         }

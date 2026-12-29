@@ -650,9 +650,15 @@ static void *LPAppSourceDiskArbitrationHandle(void) {
         _rawDevicePath = NULL;
     }
     devPathWithSlash = [_devicePath hasSuffix:@"/"] ? _devicePath : [_devicePath stringByAppendingString:@"/"];
-    _rawDevicePath = (char *)malloc([devPathWithSlash length] + 1);
-    strcpy(_rawDevicePath, [devPathWithSlash UTF8String]);
-    _rawDevicePathLen = (unsigned char)strlen(_rawDevicePath);
+    const char *utf8DevicePath = [devPathWithSlash UTF8String];
+    if (!utf8DevicePath) {
+        goto fail;
+    }
+    _rawDevicePath = strdup(utf8DevicePath);
+    if (!_rawDevicePath) {
+        goto fail;
+    }
+    _rawDevicePathLen = strlen(_rawDevicePath);
 
     BOOL isDataVolume = [_devicePath hasPrefix:@"/System/Volumes/Data"];
     if (!isDataVolume && ![path hasPrefix:_devicePath]) {

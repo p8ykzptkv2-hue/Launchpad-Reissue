@@ -1061,16 +1061,32 @@ log_error:;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *folder = [path stringByDeletingLastPathComponent];
     NSError *error = nil;
-    if ([fm removeItemAtPath:folder error:&error]) {
-        if ([fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:&error]) {
-            return YES;
+    if (![fm createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:&error]) {
+        os_log_t log = LPLogSpringboard();
+        if (os_log_type_enabled(log, OS_LOG_TYPE_ERROR)) {
+            os_log_error(log, "unable to create db folder, error = %{public}@", error);
+        }
+        return NO;
+    }
+
+    // The parent directory also contains the single-instance lock. Remove only
+    // SQLite's database files so recovery cannot unlink the lock inode held by
+    // this process (which would let a second Launchpad start concurrently).
+    BOOL removedAll = YES;
+    for (NSString *suffix in @[@"", @"-wal", @"-shm", @"-journal"]) {
+        NSString *file = [path stringByAppendingString:suffix];
+        if (![fm fileExistsAtPath:file]) continue;
+        NSError *removeError = nil;
+        if (![fm removeItemAtPath:file error:&removeError]) {
+            removedAll = NO;
+            os_log_t log = LPLogSpringboard();
+            if (os_log_type_enabled(log, OS_LOG_TYPE_ERROR)) {
+                os_log_error(log, "unable to remove old database file %{public}@, error = %{public}@",
+                             file, removeError);
+            }
         }
     }
-    os_log_t log = LPLogSpringboard();
-    if (os_log_type_enabled(log, OS_LOG_TYPE_ERROR)) {
-        os_log_error(log, "unable to remove old database or create new db folder, error = %{public}@", error);
-    }
-    return NO;
+    return removedAll;
 }
 
 - (BOOL)_createDatabaseAtPath:(id)path failureReason:(id)failureReason {

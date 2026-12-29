@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build & embed Launchpad's one-time-authorized SMJobBless uninstall helper, then
-sign Launchpad.app with the repository's stable 'Launchpad Revived' identity
-(or an explicit signing identity / ad-hoc fallback).
+"""Build and embed Launchpad's one-time-authorized SMJobBless uninstall helper,
+then sign Launchpad.app.
 
-Used by both Debug and Release builds (Xcode, package-release.py, and GitHub Actions)
-so macOS Accessibility permissions and SMJobBless helper trust stay bound to the
-same certificate across local development and official releases.
+Signing keys are never stored in this repository. By default ("auto") the script
+uses the local development identity created by setup-signing.py when its receipt
+exists, otherwise it falls back to ad-hoc signing. An explicit keychain identity
+(certificate SHA-1 or common name) can be supplied for local or CI builds.
 """
 from __future__ import annotations
 import argparse
@@ -15,7 +15,6 @@ import os
 from pathlib import Path
 import plistlib
 import re
-import secrets
 import subprocess
 import tempfile
 
@@ -31,11 +30,69 @@ def run(*cmd: str) -> None:
     subprocess.run(cmd, check=True)
 
 
-def build_and_sign_uninstall_helper(app: Path, sha1: str, kc_path: str | None) -> None:
+def code_signing_identities() -> list[tuple[str, str]]:
+    """Return (SHA-1, common name) pairs available to codesign."""
+    proc = subprocess.run(
+        ["security", "find-identity", "-v", "-p", "codesigning"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        raise SystemExit(f"Unable to query code-signing identities: {proc.stderr.strip()}")
+    identities = []
+    for line in proc.stdout.splitlines():
+        match = re.match(r'\s*\d+\)\s+([0-9A-Fa-f]{40})\s+"(.+)"\s*$', line)
+        if match:
+            identities.append((match.group(1).upper(), match.group(2)))
+    return identities
+
+
+def local_receipt_identity() -> str | None:
+    receipt = SIGNING_DIR / "DevelopmentSigning.plist"
+    if not receipt.is_file():
+        return None
+    meta = plistlib.loads(receipt.read_bytes())
+    identity = meta.get("Identity")
+    if not isinstance(identity, str) or not re.fullmatch(r"[0-9A-Fa-f]{40}", identity):
+        raise SystemExit(f"Invalid signing identity receipt: {receipt}")
+    return identity.upper()
+
+
+def resolve_signing_identity(identity: str) -> str:
+    from_local_receipt = False
+    if identity == "auto":
+        receipt_identity = local_receipt_identity()
+        from_local_receipt = receipt_identity is not None
+        identity = receipt_identity or "-"
+    if identity == "-":
+        return identity
+
+    identities = code_signing_identities()
+    if re.fullmatch(r"[0-9A-Fa-f]{40}", identity):
+        requested = identity.upper()
+        if any(sha1 == requested for sha1, _ in identities):
+            return requested
+    else:
+        for sha1, name in identities:
+            if name == identity:
+                return sha1
+
+    if from_local_receipt:
+        raise SystemExit(
+            f"The local signing receipt points to {identity}, but that certificate/private "
+            "key is not in the keychain. Run setup-signing.py again to create a replacement."
+        )
+    raise SystemExit(
+        f"No usable code-signing identity found for {identity!r}. "
+        "Install the local identity with setup-signing.py or pass its SHA-1/common name."
+    )
+
+
+def build_and_sign_uninstall_helper(app: Path, sha1: str) -> None:
     helper_main = HELPER_DIR / "main.m"
     protocol_hdr = SRC_DIR / "LPUninstallHelperProtocol.h"
     if not helper_main.is_file() or not protocol_hdr.is_file():
-        return
+        raise RuntimeError("Missing uninstall helper source files")
 
     info_path = app / "Contents" / "Info.plist"
     info = plistlib.loads(info_path.read_bytes())
@@ -109,8 +166,6 @@ def build_and_sign_uninstall_helper(app: Path, sha1: str, kc_path: str | None) -
         "--identifier", HELPER_LABEL,
         "--timestamp=none",
     ]
-    if kc_path:
-        sign_cmd += ["--keychain", kc_path]
     sign_cmd.append(str(helper_dest))
     run(*sign_cmd)
     run("codesign", "--verify", "--strict", "-R", f"={helper_req}", str(helper_dest))
@@ -120,65 +175,43 @@ def build_and_sign_uninstall_helper(app: Path, sha1: str, kc_path: str | None) -
     info_path.write_bytes(plistlib.dumps(info))
 
 
-def sign_with_repo_identity(app: Path) -> None:
-    meta = plistlib.loads((SIGNING_DIR / "Identity.plist").read_bytes())
-    sha1 = meta["Identity"]
-    p12_path = SIGNING_DIR / "Identity.p12"
-    p12_pass = (SIGNING_DIR / "Password.txt").read_text(encoding="utf-8").strip()
+def remove_embedded_uninstall_helper(app: Path) -> None:
+    info_path = app / "Contents" / "Info.plist"
+    info = plistlib.loads(info_path.read_bytes())
+    changed = False
+    if "SMPrivilegedExecutables" in info:
+        info.pop("SMPrivilegedExecutables")
+        changed = True
+    if "LPUninstallHelperSourceHash" in info:
+        info.pop("LPUninstallHelperSourceHash")
+        changed = True
+    if changed:
+        info_path.write_bytes(plistlib.dumps(info))
 
-    with tempfile.TemporaryDirectory(prefix="lp-keychain-") as tmp:
-        kc_path = str(Path(tmp) / "build.keychain-db")
-        kc_pass = secrets.token_hex(24)
-        try:
-            run("security", "create-keychain", "-p", kc_pass, kc_path)
-            run("security", "set-keychain-settings", "-lut", "3600", kc_path)
-            run("security", "unlock-keychain", "-p", kc_pass, kc_path)
-            run(
-                "security", "import", str(p12_path),
-                "-k", kc_path,
-                "-P", p12_pass,
-                "-A",
-                "-T", "/usr/bin/codesign",
-            )
-            run(
-                "security", "set-key-partition-list",
-                "-S", "apple-tool:,apple:,codesign:",
-                "-s", "-k", kc_pass, kc_path,
-            )
-            build_and_sign_uninstall_helper(app, sha1, kc_path)
-            run(
-                "codesign", "--force",
-                "--keychain", kc_path,
-                "--sign", sha1,
-                "--timestamp=none",
-                str(app),
-            )
-        finally:
-            subprocess.run(
-                ["security", "delete-keychain", kc_path],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-
-    app_id = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())["CFBundleIdentifier"]
-    client_req = f'identifier "{app_id}" and certificate leaf = H"{sha1.upper()}"'
-    run("codesign", "--verify", "--strict", "-R", f"={client_req}", str(app))
+    helper_dest = app / "Contents" / "Library" / "LaunchServices" / HELPER_LABEL
+    try:
+        helper_dest.unlink()
+    except FileNotFoundError:
+        pass
 
 
 def sign_app(app: Path, identity: str = "auto") -> None:
     if not app.is_dir():
         raise SystemExit(f"Expected .app bundle at {app}")
-    if identity == "auto" and (SIGNING_DIR / "Identity.plist").is_file():
-        sign_with_repo_identity(app)
+    resolved = resolve_signing_identity(identity)
+    if resolved != "-":
+        build_and_sign_uninstall_helper(app, resolved)
     else:
-        resolved = "-" if identity == "auto" else identity
-        if resolved != "-" and re.fullmatch(r"[A-Fa-f0-9]{40}", resolved):
-            build_and_sign_uninstall_helper(app, resolved, None)
-        cmd = ["codesign", "--force", "--sign", resolved]
-        if resolved == "-":
-            cmd += ["--deep", "-r=" + STABLE_DR]
-        cmd.append(str(app))
-        run(*cmd)
+        remove_embedded_uninstall_helper(app)
+    cmd = ["codesign", "--force", "--sign", resolved]
+    if resolved == "-":
+        cmd += ["--deep", "-r=" + STABLE_DR]
+    cmd.append(str(app))
+    run(*cmd)
+    if resolved != "-":
+        app_id = plistlib.loads((app / "Contents" / "Info.plist").read_bytes())["CFBundleIdentifier"]
+        client_req = f'identifier "{app_id}" and certificate leaf = H"{resolved}"'
+        run("codesign", "--verify", "--strict", "-R", f"={client_req}", str(app))
     run("codesign", "--verify", "--deep", "--strict", str(app))
 
 
@@ -188,7 +221,7 @@ def main() -> None:
     parser.add_argument(
         "--signing-identity",
         default=os.environ.get("LP_CODESIGN_IDENTITY", "auto"),
-        help="Signing identity ('auto' uses Launchpad/Bringup/signing, '-' uses ad-hoc)",
+        help="Signing identity SHA-1/common name ('auto' uses the local setup-signing receipt, else ad-hoc; '-' is ad-hoc)",
     )
     args = parser.parse_args()
     sign_app(args.app, args.signing_identity)

@@ -1,0 +1,219 @@
+name: Release Launchpad Revived
+
+on:
+  push:
+    branches: ["main"]
+    tags: ["[0-9]*", "v[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: xcode-27
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release version
+        id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re, subprocess, sys
+
+          repo = os.environ["GITHUB_REPOSITORY"]
+          ref = os.environ.get("GITHUB_REF", "")
+          out_path = os.environ["GITHUB_OUTPUT"]
+
+          proc = subprocess.run(
+              ["gh", "api", "--paginate", f"repos/{repo}/releases"],
+              capture_output=True,
+              text=True,
+          )
+          if proc.returncode != 0:
+              if proc.stderr.strip():
+                  print(proc.stderr.strip(), file=sys.stderr)
+              raise SystemExit(
+                  f"Unable to query releases (gh exit {proc.returncode}); refusing to guess a version"
+              )
+
+          releases = []
+          if proc.stdout.strip():
+              # --paginate may emit concatenated JSON arrays across pages
+              dec = json.JSONDecoder()
+              buf = proc.stdout.strip()
+              idx = 0
+              while idx < len(buf):
+                  while idx < len(buf) and buf[idx].isspace():
+                      idx += 1
+                  if idx >= len(buf):
+                      break
+                  chunk, idx = dec.raw_decode(buf, idx)
+                  if isinstance(chunk, list):
+                      releases.extend(chunk)
+
+          ver_re = re.compile(r"^v?(\d+)\.(\d+)(?:\.(\d+))?$")
+          existing = []
+          for rel in releases:
+              if rel.get("draft"):
+                  continue
+              tag_name = rel.get("tag_name") or ""
+              m = ver_re.match(tag_name)
+              if m:
+                  major, minor = int(m.group(1)), int(m.group(2))
+                  patch = int(m.group(3)) if m.group(3) is not None else 0
+                  existing.append(((major, minor, patch), tag_name))
+
+          if ref.startswith("refs/tags/"):
+              tag = ref[len("refs/tags/"):]
+              if not ver_re.match(tag):
+                  raise SystemExit(f"Refusing to release non-version tag {tag!r}")
+              version = tag[1:] if tag.startswith("v") else tag
+              other_releases = [t for _, t in existing if t != tag]
+              is_initial = len(other_releases) == 0
+              build_number = len(other_releases) + 1
+          elif ref == "refs/heads/main":
+              if not existing:
+                  version = "1.0"
+                  tag = "1.0"
+                  is_initial = True
+                  build_number = 1
+              else:
+                  existing.sort(key=lambda item: item[0])
+                  major, minor, patch = existing[-1][0]
+                  version = f"{major}.{minor}.{patch + 1}"
+                  tag = version
+                  is_initial = False
+                  build_number = len(existing) + 1
+          else:
+              raise SystemExit(f"Unsupported release ref: {ref!r}")
+
+          notes = (
+              "This is the initial release of Launchpad Revived."
+              if is_initial
+              else "This update of Launchpad Revived contains bug fixes and improvements."
+          )
+
+          print(f"Resolved version={version} build={build_number} tag={tag} initial={is_initial}")
+          with open(out_path, "a", encoding="utf-8") as f:
+              f.write(f"version={version}\n")
+              f.write(f"build_number={build_number}\n")
+              f.write(f"tag={tag}\n")
+              f.write(f"title=Launchpad Revived {version}\n")
+              f.write(f"notes={notes}\n")
+          PY
+
+      - name: Select newest installed Xcode
+        run: |
+          NEWEST_XCODE=$(python3 - <<'PY'
+          from pathlib import Path
+          import plistlib, re
+
+          def ver_key(v: str):
+              return tuple(int(p) for p in re.findall(r"\d+", v or "0"))
+
+          candidates = []
+          seen = set()
+          for app in Path("/Applications").glob("Xcode*.app"):
+              real = app.resolve()
+              plist = real / "Contents" / "Info.plist"
+              if real in seen or not plist.is_file():
+                  continue
+              seen.add(real)
+              info = plistlib.loads(plist.read_bytes())
+              short_ver = info.get("CFBundleShortVersionString", "0")
+              build_ver = info.get("CFBundleVersion", "0")
+              candidates.append((ver_key(short_ver), ver_key(build_ver), str(real)))
+
+          if candidates:
+              candidates.sort(reverse=True)
+              print(candidates[0][2])
+          PY
+          )
+          if [ -n "$NEWEST_XCODE" ]; then
+            sudo xcode-select -s "$NEWEST_XCODE"
+          fi
+          xcodebuild -version
+
+      - name: Import release signing certificate
+        id: signing
+        env:
+          SIGNING_CERT_P12: ${{ secrets.SIGNING_CERT_P12 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+          SIGNING_IDENTITY: ${{ secrets.SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$SIGNING_CERT_P12" ] || [ -z "$SIGNING_CERT_PASSWORD" ] || [ -z "$SIGNING_IDENTITY" ]; then
+            echo "::error::Release signing secrets are required; refusing to publish an ad-hoc build."
+            exit 1
+          fi
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASS="$(openssl rand -hex 24)"
+          security create-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASS" "$KEYCHAIN_PATH"
+          echo "$SIGNING_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -P "$SIGNING_CERT_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN_PATH"
+          security list-keychain -d user -s "$KEYCHAIN_PATH"
+          echo "identity=$SIGNING_IDENTITY" >> "$GITHUB_OUTPUT"
+
+      - name: Build and package signed Launchpad.zip
+        run: |
+          python3 Launchpad/Bringup/scripts/package-release.py \
+            --universal \
+            --version "${{ steps.version.outputs.version }}" \
+            --build-number "${{ steps.version.outputs.build_number }}" \
+            --signing-identity "${{ steps.signing.outputs.identity }}" \
+            --output "$RUNNER_TEMP/Launchpad.zip"
+
+      - name: Verify signature, helper, and archive
+        run: |
+          /usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" Launchpad/build/Release/Launchpad.app/Contents/Info.plist
+          /usr/libexec/PlistBuddy -c "Print :SMPrivilegedExecutables:com.mac.launchpad.uninstall-helper" Launchpad/build/Release/Launchpad.app/Contents/Info.plist
+          test -x Launchpad/build/Release/Launchpad.app/Contents/Library/LaunchServices/com.mac.launchpad.uninstall-helper
+          codesign --verify --deep --strict Launchpad/build/Release/Launchpad.app
+          codesign -d -r - Launchpad/build/Release/Launchpad.app
+          unzip -l "$RUNNER_TEMP/Launchpad.zip" | head -n 40
+
+      - name: Upload Launchpad.zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Launchpad
+          path: ${{ runner.temp }}/Launchpad.zip
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+          RELEASE_TITLE: ${{ steps.version.outputs.title }}
+          RELEASE_NOTES: ${{ steps.version.outputs.notes }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "$RUNNER_TEMP/Launchpad.zip" --clobber
+          else
+            TARGET_ARGS=()
+            if [[ "$GITHUB_REF" != refs/tags/* ]]; then
+              TARGET_ARGS+=(--target "$GITHUB_SHA")
+            fi
+            gh release create "$RELEASE_TAG" "$RUNNER_TEMP/Launchpad.zip" \
+              --title "$RELEASE_TITLE" \
+              --notes "$RELEASE_NOTES" \
+              "${TARGET_ARGS[@]}"
+          fi
+
+      - name: Remove temporary signing keychain
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/cert.p12"
+          security delete-keychain "$RUNNER_TEMP/build.keychain-db" >/dev/null 2>&1 || true

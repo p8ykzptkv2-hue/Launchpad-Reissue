@@ -1,5 +1,6 @@
 .DS_Store
 standalone/build/
 Launchpad/build/
+Launchpad/Bringup/signing/
 Launchpad/Launchpad.xcodeproj/xcuserdata/
 Launchpad/Launchpad.xcodeproj/project.xcworkspace/xcuserdata/

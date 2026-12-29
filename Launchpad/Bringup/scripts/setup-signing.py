@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import secrets
 import subprocess
+import sys
 import tempfile
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -26,14 +27,17 @@ def find_identities() -> str:
 
 def main() -> None:
     if RECEIPT.is_file():
-        identity = plistlib.loads(RECEIPT.read_bytes())["Identity"]
-        if identity in find_identities():
+        try:
+            identity = plistlib.loads(RECEIPT.read_bytes())["Identity"]
+        except (KeyError, plistlib.InvalidFileException, TypeError, ValueError):
+            identity = None
+        if isinstance(identity, str) and identity in find_identities():
             print(f"Persistent signing identity ready: {identity} ({CERT_NAME})")
             return
-        raise SystemExit(
-            f"Configured signing identity {identity} is missing from Keychain. "
-            "Restore its certificate/key before rebuilding, or remove "
-            f"{RECEIPT} to create a new local identity."
+        print(
+            f"Configured signing identity {identity or '<invalid receipt>'} is no longer "
+            "available; creating a replacement local identity.",
+            file=sys.stderr,
         )
 
     keychain = (
@@ -99,6 +103,11 @@ subjectKeyIdentifier = hash
         )
         der = subprocess.check_output(["openssl", "x509", "-in", str(cert), "-outform", "DER"])
         identity = hashlib.sha1(der).hexdigest().upper()
+        if identity not in find_identities():
+            raise SystemExit(
+                "The certificate was imported, but macOS did not accept it as a valid "
+                "code-signing identity. Check Keychain Access trust settings and retry."
+            )
         RECEIPT.parent.mkdir(parents=True, exist_ok=True)
         RECEIPT.write_bytes(
             plistlib.dumps({"Identity": identity, "Name": CERT_NAME, "Keychain": keychain})

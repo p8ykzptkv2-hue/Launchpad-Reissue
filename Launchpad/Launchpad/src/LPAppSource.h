@@ -16,7 +16,7 @@
     NSString * _path; // +0x18 (@"NSString")
     NSString * _devicePath; // +0x20 (@"NSString")
     char * _rawDevicePath; // +0x28 (*)
-    unsigned char _rawDevicePathLen; // +0x30 (C)
+    size_t _rawDevicePathLen; // UTF-8 byte length of _rawDevicePath
     FSEventStreamRef _fsStream; // +0x38 (^{__FSEventStream=})
     FSEventStreamRef _fsStreamOffline; // +0x40 (^{__FSEventStream=})
     unsigned long long _fsEventLastID; // +0x48 (Q)
